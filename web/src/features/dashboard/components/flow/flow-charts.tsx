@@ -31,14 +31,7 @@ import {
   Route,
   WalletCards,
 } from 'lucide-react'
-import {
-  Fragment,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react'
+import { Fragment, useCallback, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { MultiSelect } from '@/components/multi-select'
@@ -94,6 +87,7 @@ import { cn } from '@/lib/utils'
 import { VCHART_OPTION } from '@/lib/vchart'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { FlowKeyStats } from './flow-key-stats'
 import { FlowNodeFilterControl } from './flow-node-filter'
 
 interface FlowChartsProps {
@@ -287,7 +281,11 @@ export function FlowCharts(props: FlowChartsProps) {
     () => stages.filter((stage) => !hiddenStages.includes(stage)),
     [stages, hiddenStages]
   )
-  useEffect(() => {
+  const visibleStagesKey = visibleStages.join(',')
+  const [prevVisibleStagesKey, setPrevVisibleStagesKey] =
+    useState(visibleStagesKey)
+  if (visibleStagesKey !== prevVisibleStagesKey) {
+    setPrevVisibleStagesKey(visibleStagesKey)
     const visible = new Set(visibleStages)
     setSelectedNodes((prev) => {
       const next = prev.filter((filter) => visible.has(filter.kind))
@@ -299,7 +297,7 @@ export function FlowCharts(props: FlowChartsProps) {
     // The graph reshapes when columns are toggled, so any highlighted edge may
     // no longer exist. Drop the link selection rather than leave it dangling.
     setActiveFlowLink(undefined)
-  }, [visibleStages])
+  }
   const toggleStage = (stage: FlowNodeKind) => {
     setHiddenStages((prev) => {
       const hidden = new Set(prev)
@@ -330,6 +328,10 @@ export function FlowCharts(props: FlowChartsProps) {
   const flowQueryParams = useMemo(
     () => buildQueryParams(timeRange, props.filters),
     [props.filters, timeRange]
+  )
+  const timeRangeMinutes = Math.max(
+    (timeRange.end_timestamp - timeRange.start_timestamp) / 60,
+    0
   )
 
   const {
@@ -673,6 +675,11 @@ export function FlowCharts(props: FlowChartsProps) {
           )}
         </div>
       </div>
+
+      <FlowKeyStats
+        nodes={flowData.flow.nodes}
+        timeRangeMinutes={timeRangeMinutes}
+      />
 
       <div className='overflow-hidden rounded-lg border'>
         <div className='flex w-full flex-col gap-2 border-b px-3 py-2 sm:px-5 sm:py-3 lg:flex-row lg:items-center lg:justify-between'>
