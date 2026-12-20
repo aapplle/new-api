@@ -17,11 +17,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { VChart } from '@visactor/react-vchart'
-import { AreaChart, BarChart3, WalletCards } from 'lucide-react'
+import { AreaChart, BarChart3, Coins, Layers, WalletCards } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { IconBadge } from '@/components/ui/icon-badge'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useThemeCustomization } from '@/context/theme-customization-provider'
 import { useTheme } from '@/context/theme-provider'
 import {
@@ -31,8 +32,10 @@ import {
 import { processChartData } from '@/features/dashboard/lib'
 import type {
   ConsumptionDistributionChartType,
+  ConsumptionMetric,
   QuotaDataItem,
 } from '@/features/dashboard/types'
+import { toIntlLocale } from '@/i18n/languages'
 import { useThemeRadiusPx } from '@/lib/theme-radius'
 import type { TimeGranularity } from '@/lib/time'
 import { VCHART_OPTION } from '@/lib/vchart'
@@ -56,10 +59,17 @@ const CHART_TYPE_ICONS: Record<
   area: AreaChart,
 }
 
+const METRIC_STORAGE_KEY = 'dashboard_consumption_metric'
+
+const METRIC_OPTIONS = [
+  { value: 'quota', labelKey: 'Quota', icon: Coins },
+  { value: 'tokens', labelKey: 'Tokens', icon: Layers },
+] as const
+
 export function ConsumptionDistributionChart(
   props: ConsumptionDistributionChartProps
 ) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const { resolvedTheme } = useTheme()
   const { customization } = useThemeCustomization()
   const chartRadius = useThemeRadiusPx(
@@ -69,15 +79,40 @@ export function ConsumptionDistributionChart(
   const [chartType, setChartType] = useState<ConsumptionDistributionChartType>(
     props.defaultChartType ?? 'bar'
   )
+  const [metric, setMetric] = useState<ConsumptionMetric>(() => {
+    if (typeof window === 'undefined') return 'tokens'
+    try {
+      return window.localStorage.getItem(METRIC_STORAGE_KEY) === 'quota'
+        ? 'quota'
+        : 'tokens'
+    } catch {
+      return 'tokens'
+    }
+  })
   const [themeReady, setThemeReady] = useState(false)
   const themeManagerRef = useRef<
     (typeof import('@visactor/vchart'))['ThemeManager'] | null
   >(null)
   const timeGranularity = props.timeGranularity ?? DEFAULT_TIME_GRANULARITY
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
 
-  useEffect(() => {
+  const [prevDefaultChartType, setPrevDefaultChartType] = useState(
+    props.defaultChartType
+  )
+  if (props.defaultChartType !== prevDefaultChartType) {
+    setPrevDefaultChartType(props.defaultChartType)
     if (props.defaultChartType) setChartType(props.defaultChartType)
-  }, [props.defaultChartType])
+  }
+
+  const handleMetricChange = (value: string) => {
+    if (value !== 'quota' && value !== 'tokens') return
+    setMetric(value)
+    try {
+      window.localStorage.setItem(METRIC_STORAGE_KEY, value)
+    } catch {
+      // Keep the in-memory selection when storage is unavailable.
+    }
+  }
 
   useEffect(() => {
     const updateTheme = async () => {
@@ -104,14 +139,17 @@ export function ConsumptionDistributionChart(
         props.loading ? [] : props.data,
         timeGranularity,
         t,
-        chartRadius
+        chartRadius,
+        metric,
+        locale
       ),
-    [props.data, props.loading, timeGranularity, t, chartRadius]
+    [props.data, props.loading, timeGranularity, t, chartRadius, metric, locale]
   )
   const spec = chartType === 'bar' ? chartData.spec_line : chartData.spec_area
   const specType = typeof spec?.type === 'string' ? spec.type : chartType
   const chartKey = [
     chartType,
+    metric,
     specType,
     props.loading ? 'loading' : 'ready',
     props.data.length,
@@ -123,34 +161,72 @@ export function ConsumptionDistributionChart(
     <div className='overflow-hidden rounded-lg border'>
       <div className='flex w-full flex-col gap-1.5 border-b px-3 py-2 sm:gap-3 sm:px-5 sm:py-3 lg:flex-row lg:items-center lg:justify-between'>
         <div className='flex items-center gap-2'>
-          <IconBadge tone='success' size='sm'>
-            <WalletCards />
+          <IconBadge
+            tone={metric === 'tokens' ? 'chart-4' : 'success'}
+            size='sm'
+          >
+            {metric === 'tokens' ? <Layers /> : <WalletCards />}
           </IconBadge>
-          <div className='text-sm font-semibold'>{t('Quota Distribution')}</div>
+          <div className='text-sm font-semibold'>
+            {metric === 'tokens'
+              ? t('Token Distribution')
+              : t('Quota Distribution')}
+          </div>
           <span className='text-muted-foreground text-xs'>
-            {t('Total:')} {chartData.totalQuotaDisplay}
+            {t('Total:')} {chartData.totalMetricDisplay}
           </span>
         </div>
 
-        <div className='bg-muted/60 inline-flex h-7 w-full overflow-x-auto rounded-lg border p-0.5 sm:h-8 sm:w-auto'>
-          {CONSUMPTION_DISTRIBUTION_CHART_OPTIONS.map((item) => {
-            const Icon = CHART_TYPE_ICONS[item.value]
-            return (
-              <button
-                key={item.value}
-                type='button'
-                onClick={() => setChartType(item.value)}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors ${
-                  chartType === item.value
-                    ? 'bg-background text-foreground shadow-sm'
-                    : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                <Icon className='size-3.5' />
-                {t(item.labelKey)}
-              </button>
-            )
-          })}
+        <div className='flex w-full flex-wrap items-center gap-2 sm:w-auto'>
+          <Tabs
+            value={metric}
+            onValueChange={handleMetricChange}
+            className='w-full sm:w-auto'
+          >
+            <TabsList
+              aria-label={
+                metric === 'tokens'
+                  ? t('Token Distribution')
+                  : t('Quota Distribution')
+              }
+              className='h-7 w-full sm:h-8 sm:w-auto'
+            >
+              {METRIC_OPTIONS.map((item) => {
+                const Icon = item.icon
+                return (
+                  <TabsTrigger
+                    key={item.value}
+                    value={item.value}
+                    className='gap-1.5 px-2.5 text-xs'
+                  >
+                    <Icon data-icon='inline-start' aria-hidden='true' />
+                    {t(item.labelKey)}
+                  </TabsTrigger>
+                )
+              })}
+            </TabsList>
+          </Tabs>
+
+          <div className='bg-muted/60 inline-flex h-7 w-full overflow-x-auto rounded-lg border p-0.5 sm:h-8 sm:w-auto'>
+            {CONSUMPTION_DISTRIBUTION_CHART_OPTIONS.map((item) => {
+              const Icon = CHART_TYPE_ICONS[item.value]
+              return (
+                <button
+                  key={item.value}
+                  type='button'
+                  onClick={() => setChartType(item.value)}
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors ${
+                    chartType === item.value
+                      ? 'bg-background text-foreground shadow-sm'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  <Icon className='size-3.5' />
+                  {t(item.labelKey)}
+                </button>
+              )
+            })}
+          </div>
         </div>
       </div>
 

@@ -195,6 +195,10 @@ export interface DashboardFilters {
 
 export type ConsumptionDistributionChartType = 'bar' | 'area'
 
+// Consumption distribution metric: quota follows the legacy money view, tokens
+// plots the recorded token usage instead.
+export type ConsumptionMetric = 'quota' | 'tokens'
+
 export type ModelAnalyticsChartTab = 'trend' | 'proportion' | 'top'
 
 export interface DashboardChartPreferences {
@@ -244,7 +248,7 @@ export interface ProcessedChartData {
   spec_area: VChartSpec
   spec_model_line: VChartSpec
   spec_rank_bar: VChartSpec
-  totalQuotaDisplay: string
+  totalMetricDisplay: string
   totalCountDisplay: string
 }
 

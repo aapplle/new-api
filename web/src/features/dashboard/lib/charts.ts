@@ -20,11 +20,13 @@ import { dataScheme as vchartDefaultDataScheme } from '@visactor/vchart/esm/them
 
 import { MAX_CHART_TREND_POINTS } from '@/features/dashboard/constants'
 import type {
+  ConsumptionMetric,
   QuotaDataItem,
   ProcessedChartData,
   ProcessedUserChartData,
 } from '@/features/dashboard/types'
 import { getCurrencyDisplay } from '@/lib/currency'
+import { formatCompactNumber } from '@/lib/format'
 import { formatChartTime, type TimeGranularity } from '@/lib/time'
 
 type TFunction = (key: string) => string
@@ -71,15 +73,22 @@ export function processChartData(
   data: QuotaDataItem[],
   timeGranularity: TimeGranularity = 'day',
   t?: TFunction,
-  chartCornerRadius?: number
+  chartCornerRadius?: number,
+  metric: ConsumptionMetric = 'quota',
+  locale?: Intl.LocalesArgument
 ): ProcessedChartData {
   const tt: TFunction = t ?? ((x) => x)
   const otherLabel = tt('Other')
+  const usesTokens = metric === 'tokens'
 
   const formatInt = (value: number) =>
-    Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(value)
+    Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(value)
   const formatQuotaValue = (value: number) => renderQuotaCompat(value, 4)
   const formatQuotaTotal = (value: number) => renderQuotaCompat(value, 2)
+  const formatMetricValue = (value: number) =>
+    usesTokens ? formatInt(value) : formatQuotaValue(value)
+  const formatMetricTotal = (value: number) =>
+    usesTokens ? formatCompactNumber(value, locale) : formatQuotaTotal(value)
 
   const MAX_TOOLTIP_MODELS = 15
   const isOtherTooltipKey = (key: string) =>
@@ -94,37 +103,35 @@ export function processChartData(
       const modelItems = array.filter((item) => !isOtherTooltipKey(item.key))
       const otherItems = array.filter((item) => isOtherTooltipKey(item.key))
       modelItems.sort((a, b) => (Number(b.value) || 0) - (Number(a.value) || 0))
-      array = [...modelItems, ...otherItems]
+      const ordered = [...modelItems, ...otherItems]
 
       let sum = 0
-      for (let i = 0; i < array.length; i++) {
-        const v = Number(array[i].value) || 0
-        if (
-          array[i].datum &&
-          (array[i].datum as Record<string, unknown>)?.TimeSum
-        ) {
-          sum =
-            Number((array[i].datum as Record<string, unknown>)?.TimeSum) || sum
+      const formattedItems = ordered.map((item) => {
+        const rawValue = Number(item.value) || 0
+        const datumTimeSum = item.datum
+          ? Number(item.datum.TimeSum)
+          : Number.NaN
+        if (Number.isFinite(datumTimeSum) && datumTimeSum > 0) {
+          sum = datumTimeSum
         }
-        array[i].value = formatQuotaValue(v)
-      }
+        return {
+          ...item,
+          value: formatMetricValue(rawValue),
+        }
+      })
 
-      if (collapseOverflow && array.length > MAX_TOOLTIP_MODELS) {
-        const visible = modelItems.slice(0, MAX_TOOLTIP_MODELS)
+      let nextItems = formattedItems
+      if (collapseOverflow && ordered.length > MAX_TOOLTIP_MODELS) {
+        const visibleCount = modelItems.slice(0, MAX_TOOLTIP_MODELS).length
         const otherSum = [
           ...modelItems.slice(MAX_TOOLTIP_MODELS),
           ...otherItems,
-        ].reduce((sum, item) => {
-          const raw = item.datum
-            ? Number((item.datum as Record<string, unknown>)?.rawQuota) || 0
-            : 0
-          return sum + raw
-        }, 0)
-        array = [
-          ...visible,
+        ].reduce((acc, item) => acc + (Number(item.datum?.rawMetric) || 0), 0)
+        nextItems = [
+          ...formattedItems.slice(0, visibleCount),
           {
             key: otherLabel,
-            value: formatQuotaValue(otherSum),
+            value: formatMetricValue(otherSum),
             hasShape: true,
             shapeType: 'square',
             shapeFill: otherTooltipColor,
@@ -134,11 +141,13 @@ export function processChartData(
         ]
       }
 
-      array.unshift({
-        key: tt('Total:'),
-        value: formatQuotaValue(sum),
-      })
-      return array
+      return [
+        {
+          key: tt('Total:'),
+          value: formatMetricValue(sum),
+        },
+        ...nextItems,
+      ]
     }
   }
 
@@ -207,7 +216,7 @@ export function processChartData(
           text: tt('Call Count Ranking'),
         },
       },
-      totalQuotaDisplay: formatQuotaTotal(0),
+      totalMetricDisplay: formatMetricTotal(0),
       totalCountDisplay: formatInt(0),
     }
   }
@@ -311,6 +320,10 @@ export function processChartData(
     (sum, x) => sum + (Number(x.quota) || 0),
     0
   )
+  const totalTokensRaw = [...modelTotalsMap.values()].reduce(
+    (sum, x) => sum + (Number(x.tokens) || 0),
+    0
+  )
 
   // Pie chart (model call count proportion)
   const pieValues = [...modelTotalsMap.entries()]
@@ -320,11 +333,29 @@ export function processChartData(
     }))
     .sort((a, b) => b.value - a.value)
 
-  // Stacked bar: model quota distribution (quota -> USD)
+  // Compact axis labels keep large token totals readable on the Y axis.
+  const tokenAxes = [
+    { orient: 'bottom', type: 'band' },
+    {
+      orient: 'left',
+      type: 'linear',
+      label: {
+        formatMethod: (value: number) => formatCompactNumber(value, locale),
+      },
+    },
+  ]
+
+  const toUsage = (rawQuota: number, rawMetric: number) => {
+    if (usesTokens) return rawMetric
+    return rawQuota ? Number((rawQuota / quotaPerUnit).toFixed(4)) : 0
+  }
+
+  // Stacked bar: model consumption distribution (quota -> USD, or raw tokens)
   const lineValues: Array<{
     Time: string
     Model: string
     rawQuota: number
+    rawMetric: number
     Usage: number
     TimeSum: number
   }> = []
@@ -333,52 +364,58 @@ export function processChartData(
     let timeData = sortedModels.map((model) => {
       const stats = timeModelMap.get(time)?.get(model)
       const rawQuota = Number(stats?.quota) || 0
-      const usd = rawQuota ? rawQuota / quotaPerUnit : 0
-      // Match legacy frontend getQuotaWithUnit(..., 4)
-      const usage = usd ? Number(usd.toFixed(4)) : 0
+      const rawMetric = usesTokens ? Number(stats?.tokens) || 0 : rawQuota
+      const usage = toUsage(rawQuota, rawMetric)
       return {
         Time: time,
         Model: model,
         rawQuota,
+        rawMetric,
         Usage: usage,
         TimeSum: 0,
       }
     })
 
-    const timeSum = timeData.reduce((sum, item) => sum + item.rawQuota, 0)
-    timeData.sort((a, b) => b.rawQuota - a.rawQuota)
+    const timeSum = timeData.reduce((sum, item) => sum + item.rawMetric, 0)
+    timeData.sort((a, b) => b.rawMetric - a.rawMetric)
     timeData = timeData.map((item) => ({ ...item, TimeSum: timeSum }))
     lineValues.push(...timeData)
   })
 
-  // Area chart: top models by quota + "Other" bucket (too many series = unreadable)
+  // Area chart: top models by the active metric + "Other" bucket (too many series = unreadable)
   const MAX_AREA_MODELS = 15
-  const rankedQuotaModels = [...modelTotalsMap.entries()]
+  const rankedAreaModels = [...modelTotalsMap.entries()]
     .map(([model, stats]) => ({
       Model: model,
-      Quota: Number(stats.quota) || 0,
+      Value: usesTokens ? Number(stats.tokens) || 0 : Number(stats.quota) || 0,
     }))
-    .sort((a, b) => b.Quota - a.Quota)
+    .sort((a, b) => b.Value - a.Value)
   const topAreaModels = new Set(
-    rankedQuotaModels.slice(0, MAX_AREA_MODELS).map((m) => m.Model)
+    rankedAreaModels.slice(0, MAX_AREA_MODELS).map((m) => m.Model)
   )
 
   const areaValues: typeof lineValues = []
   chartTimes.forEach((time) => {
-    const buckets = new Map<string, { rawQuota: number; usage: number }>()
+    const buckets = new Map<
+      string,
+      { rawQuota: number; rawMetric: number; usage: number }
+    >()
     const modelMap = timeModelMap.get(time)
     let timeSum = 0
     sortedModels.forEach((model) => {
       const stats = modelMap?.get(model)
       const rawQuota = Number(stats?.quota) || 0
-      const usd = rawQuota ? rawQuota / quotaPerUnit : 0
-      const usage = usd ? Number(usd.toFixed(4)) : 0
-      timeSum += rawQuota
+      const rawMetric = usesTokens ? Number(stats?.tokens) || 0 : rawQuota
+      const usage = toUsage(rawQuota, rawMetric)
+      timeSum += rawMetric
       const key = topAreaModels.has(model) ? model : otherLabel
-      const prev = buckets.get(key) || { rawQuota: 0, usage: 0 }
+      const prev = buckets.get(key) || { rawQuota: 0, rawMetric: 0, usage: 0 }
       buckets.set(key, {
         rawQuota: prev.rawQuota + rawQuota,
-        usage: Number((prev.usage + usage).toFixed(4)),
+        rawMetric: prev.rawMetric + rawMetric,
+        usage: usesTokens
+          ? prev.usage + usage
+          : Number((prev.usage + usage).toFixed(4)),
       })
     })
     for (const [model, vals] of buckets) {
@@ -386,6 +423,7 @@ export function processChartData(
         Time: time,
         Model: model,
         rawQuota: vals.rawQuota,
+        rawMetric: vals.rawMetric,
         Usage: vals.usage,
         TimeSum: timeSum,
       })
@@ -502,6 +540,7 @@ export function processChartData(
       stack: true,
       legends: { visible: true, selectMode: 'single' },
       color: modelColor,
+      axes: usesTokens ? tokenAxes : undefined,
       bar: {
         state: {
           hover: { stroke: '#000', lineWidth: 1 },
@@ -513,7 +552,7 @@ export function processChartData(
             {
               key: (datum: Record<string, unknown>) => datum?.Model,
               value: (datum: Record<string, unknown>) =>
-                formatQuotaValue(Number(datum?.rawQuota) || 0),
+                formatMetricValue(Number(datum?.rawMetric) || 0),
             },
           ],
         },
@@ -522,7 +561,7 @@ export function processChartData(
             {
               key: (datum: Record<string, unknown>) => datum?.Model,
               value: (datum: Record<string, unknown>) =>
-                Number(datum?.rawQuota) || 0,
+                Number(datum?.rawMetric) || 0,
             },
           ],
           updateContent: makeTooltipDimensionUpdateContent(),
@@ -540,13 +579,14 @@ export function processChartData(
       stack: false,
       legends: { visible: true, selectMode: 'single' },
       color: modelColor,
+      axes: usesTokens ? tokenAxes : undefined,
       tooltip: {
         mark: {
           content: [
             {
               key: (datum: Record<string, unknown>) => datum?.Model,
               value: (datum: Record<string, unknown>) =>
-                formatQuotaValue(Number(datum?.rawQuota) || 0),
+                formatMetricValue(Number(datum?.rawMetric) || 0),
             },
           ],
         },
@@ -555,7 +595,7 @@ export function processChartData(
             {
               key: (datum: Record<string, unknown>) => datum?.Model,
               value: (datum: Record<string, unknown>) =>
-                Number(datum?.rawQuota) || 0,
+                Number(datum?.rawMetric) || 0,
             },
           ],
           updateContent: makeTooltipDimensionUpdateContent({
@@ -688,7 +728,9 @@ export function processChartData(
       background: { fill: 'transparent' },
       animation: true,
     },
-    totalQuotaDisplay: formatQuotaTotal(totalQuotaRaw),
+    totalMetricDisplay: formatMetricTotal(
+      usesTokens ? totalTokensRaw : totalQuotaRaw
+    ),
     totalCountDisplay: formatInt(totalTimes),
   }
 }
