@@ -19,7 +19,9 @@ For commercial licensing, please contact support@quantumnous.com
 import { describe, expect, test } from 'vitest'
 
 import type { QuotaDataItem } from '@/features/dashboard/types'
-import type { TimeGranularity } from '@/lib/time'
+import { getCurrencyDisplay } from '@/lib/currency'
+import { formatCompactNumber } from '@/lib/format'
+import { formatChartTime, type TimeGranularity } from '@/lib/time'
 
 import { processChartData, processUserChartData } from '../charts'
 
@@ -152,5 +154,170 @@ describe.each(cases)('dashboard $granularity chart chronology', (scenario) => {
         )
       ).toEqual([0, 0, 0, 0, 0, 0, 8])
     }
+  })
+})
+
+describe('dashboard consumption metric', () => {
+  const firstDay = Math.floor(new Date('2026-01-05T00:00:00').getTime() / 1000)
+  const secondDay = firstDay + 86400
+  const firstDayLabel = formatChartTime(firstDay, 'day')
+
+  // Cache columns are included to ensure recorded token_used is never inflated
+  // by adding cache reads/writes a second time.
+  const data: QuotaDataItem[] = [
+    {
+      created_at: firstDay,
+      model_name: 'model-a',
+      username: 'alice',
+      quota: 500000,
+      count: 2,
+      token_used: 1200,
+      cache_read_tokens: 300,
+      cache_creation_tokens: 100,
+    },
+    {
+      created_at: firstDay,
+      model_name: 'model-b',
+      username: 'alice',
+      quota: 250000,
+      count: 1,
+      token_used: 800,
+      cache_read_tokens: 0,
+      cache_creation_tokens: 0,
+    },
+    {
+      created_at: secondDay,
+      model_name: 'model-a',
+      username: 'alice',
+      quota: 100000,
+      count: 1,
+      token_used: 500,
+      cache_read_tokens: 50,
+      cache_creation_tokens: 0,
+    },
+  ]
+
+  type Point = { Time: string; Model: string; Usage: number; TimeSum: number }
+
+  test('plots recorded token usage per model without cache tokens', () => {
+    const result = processChartData(
+      data,
+      'day',
+      undefined,
+      undefined,
+      'tokens',
+      'en'
+    )
+    const points = result.spec_area.data[0].values as Point[]
+    const dayPoints = points.filter((point) => point.Time === firstDayLabel)
+
+    expect(
+      dayPoints
+        .map((point) => [point.Model, point.Usage])
+        .sort((a, b) => String(a[0]).localeCompare(String(b[0])))
+    ).toEqual([
+      ['model-a', 1200],
+      ['model-b', 800],
+    ])
+    expect(dayPoints[0].TimeSum).toBe(2000)
+    expect(result.totalMetricDisplay).toBe(formatCompactNumber(2500, 'en'))
+  })
+
+  test('formats token totals and axis ticks using the provided locale', () => {
+    const largeData: QuotaDataItem[] = [
+      {
+        created_at: firstDay,
+        model_name: 'model-a',
+        quota: 500000,
+        count: 1,
+        token_used: 150000000,
+      },
+    ]
+
+    for (const locale of ['en', 'zh-CN', 'zh-TW'] as const) {
+      const result = processChartData(
+        largeData,
+        'day',
+        undefined,
+        undefined,
+        'tokens',
+        locale
+      )
+      const expected = formatCompactNumber(150000000, locale)
+      expect(result.totalMetricDisplay).toBe(expected)
+
+      for (const spec of [result.spec_line, result.spec_area]) {
+        const yAxis = spec.axes.find(
+          (axis: { orient: string }) => axis.orient === 'left'
+        )
+        expect(yAxis.label.formatMethod(150000000)).toBe(expected)
+      }
+    }
+  })
+
+  test('sums collapsed bar tooltip overflow in the active metric unit without mutating inputs', () => {
+    const rows: QuotaDataItem[] = Array.from({ length: 16 }, (_, index) => ({
+      created_at: firstDay,
+      model_name: `model-${String(index).padStart(2, '0')}`,
+      quota: 7000 * (index + 1),
+      count: 1,
+      token_used: 1000 * (index + 1),
+    }))
+    const totalTokens = rows.reduce(
+      (sum, row) => sum + (row.token_used ?? 0),
+      0
+    )
+    const result = processChartData(
+      rows,
+      'day',
+      undefined,
+      undefined,
+      'tokens',
+      'en'
+    )
+    const updateContent = result.spec_line.tooltip.dimension.updateContent as (
+      items: Array<{
+        key: string
+        value: number
+        datum: { rawMetric: number; rawQuota: number; TimeSum: number }
+      }>
+    ) => Array<{ key: string; value: string | number }>
+
+    const input = rows.map((row) => ({
+      key: String(row.model_name),
+      value: Number(row.token_used),
+      datum: {
+        rawMetric: Number(row.token_used),
+        rawQuota: Number(row.quota),
+        TimeSum: totalTokens,
+      },
+    }))
+    const output = updateContent(input)
+
+    expect(output.find((item) => item.key === 'Other')?.value).toBe('1,000')
+    expect(output.find((item) => item.key === 'Total:')?.value).toBe(
+      Intl.NumberFormat('en', { maximumFractionDigits: 0 }).format(totalTokens)
+    )
+    expect(input[0].value).toBe(1000)
+  })
+
+  test('keeps quota plotting and empty totals intact when metric is omitted', () => {
+    const { config } = getCurrencyDisplay()
+    const result = processChartData(data, 'day')
+    const points = result.spec_area.data[0].values as Point[]
+    const modelA = points.find(
+      (point) => point.Time === firstDayLabel && point.Model === 'model-a'
+    )
+    expect(modelA?.Usage).toBeCloseTo(500000 / config.quotaPerUnit, 4)
+
+    const emptyTokens = processChartData(
+      [],
+      'day',
+      undefined,
+      undefined,
+      'tokens',
+      'en'
+    )
+    expect(emptyTokens.totalMetricDisplay).toBe('0')
   })
 })
